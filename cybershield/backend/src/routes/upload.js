@@ -6,55 +6,7 @@ const fs = require("fs").promises;
 const { v4: uuidv4 } = require("uuid");
 
 const Apk = require("../models/Apk");
-
-// ─── SAFE IMPORT: analyzer service ───────────────────────
-let runAnalysis;
-try {
-  const analyzer = require("../services/analyzer");
-  runAnalysis = analyzer.runAnalysis;
-  if (typeof runAnalysis !== 'function') throw new Error("runAnalysis not exported");
-  console.log("✅ Analyzer service loaded");
-} catch (err) {
-  console.warn("⚠️  Analyzer service not found, using mock analyzer");
-  console.warn("   Error:", err.message);
-  
-  // Mock analyzer that simulates progress
-  runAnalysis = async (apk) => {
-    console.log(`[MOCK] Starting analysis for ${apk.originalName} (ID: ${apk._id})`);
-    
-    const updates = [
-      { status: "processing", progress: 10, delay: 1000 },
-      { status: "static", progress: 30, delay: 2000 },
-      { status: "dynamic", progress: 50, delay: 2000 },
-      { status: "scoring", progress: 70, delay: 1500 },
-      { status: "ai", progress: 85, delay: 1500 },
-      { status: "completed", progress: 100, delay: 1000 },
-    ];
-    
-    for (const update of updates) {
-      await new Promise(r => setTimeout(r, update.delay));
-      
-      const updateData = {
-        status: update.status,
-        progress: update.progress,
-      };
-      
-      if (update.status === "processing") {
-        updateData.analysisStartedAt = new Date();
-      }
-      if (update.status === "completed") {
-        updateData.analysisCompletedAt = new Date();
-        updateData.riskScore = 65;
-        updateData.category = "Trojan";
-      }
-      
-      await Apk.findByIdAndUpdate(apk._id, updateData);
-      console.log(`[MOCK] ${apk._id} → ${update.status} (${update.progress}%)`);
-    }
-    
-    console.log(`[MOCK] ✅ Analysis complete for ${apk.originalName}`);
-  };
-}
+const { runAnalysis } = require('../services/analyzer');  // ⭐ REAL ANALYZER - NO FALLBACK
 
 // ─── CONFIG ───────────────────────────────────────────────
 const UPLOAD_DIR = process.env.UPLOADS_DIR || "./uploads";
@@ -144,7 +96,7 @@ router.post("/", upload.single("apk"), handleMulterError, async (req, res) => {
       originalName: req.file.originalname,
       filePath: req.file.path,
       fileSize: req.file.size,
-      status: "queued",
+      status: "uploaded",
       progress: 0,
       uploadDate: new Date(),
     });
@@ -153,7 +105,7 @@ router.post("/", upload.single("apk"), handleMulterError, async (req, res) => {
 
     // Start analysis (non-blocking)
     setTimeout(() => {
-      console.log(`🚀 Starting analysis for ${apk._id}`);
+      console.log(`🚀 Starting real analysis for ${apk._id}`);
       runAnalysis(apk).catch(async (err) => {
         console.error(`❌ Analysis failed for ${apk._id}:`, err);
         try {
@@ -171,7 +123,7 @@ router.post("/", upload.single("apk"), handleMulterError, async (req, res) => {
       uploadId: apk._id,
       filename: apk.originalName,
       fileSize: formatBytes(apk.fileSize),
-      status: "queued",
+      status: "uploaded",
       progress: 0,
       estimatedTime: "2-5 minutes",
       links: {
@@ -212,10 +164,10 @@ router.get("/:id", async (req, res) => {
       ...apk,
       fileSize: formatBytes(apk.fileSize),
       statusLabel: getStatusLabel(apk.status),
-      isComplete: ["completed", "failed"].includes(apk.status),
+      isComplete: ["complete", "failed"].includes(apk.status),
       links: {
         report: `/api/report/${apk._id}`,
-        download: apk.status === "completed" ? `/api/report/${apk._id}/pdf` : null,
+        download: apk.status === "complete" ? `/api/report/${apk._id}/pdf` : null,
       },
     }));
 
@@ -238,12 +190,10 @@ router.get("/:id/progress", async (req, res) => {
       return res.status(404).json(formatError("Not found", "NOT_FOUND", 404));
     }
 
-    // ⭐ DEBUG: Log what we found
     console.log("📊 PROGRESS CHECK:", {
       id: apk._id.toString().slice(-6),
       status: apk.status,
       progress: apk.progress,
-      hasStartedAt: !!apk.analysisStartedAt,
     });
 
     const phase = getAnalysisPhase(apk.status);
@@ -259,7 +209,7 @@ router.get("/:id/progress", async (req, res) => {
       riskScore: apk.riskScore || null,
       error: apk.errorMessage || null,
       duration: duration ? `${duration}s` : null,
-      isComplete: apk.status === "completed",
+      isComplete: apk.status === "complete",
       isFailed: apk.status === "failed",
     }));
 
@@ -282,13 +232,10 @@ function formatBytes(bytes) {
 
 function getStatusLabel(status) {
   const labels = {
+    uploaded: "Uploaded",
     queued: "In Queue",
-    processing: "Analyzing",
-    static: "Static Analysis",
-    dynamic: "Dynamic Analysis",
-    scoring: "Risk Scoring",
-    ai: "AI Report Generation",
-    completed: "Complete",
+    running: "Analyzing",
+    complete: "Complete",
     failed: "Failed",
   };
   return labels[status] || status || "Unknown";
@@ -296,13 +243,10 @@ function getStatusLabel(status) {
 
 function getAnalysisPhase(status) {
   const phases = {
+    uploaded: { step: 0, label: "Uploaded", progress: 0 },
     queued: { step: 0, label: "Queued", progress: 0 },
-    processing: { step: 1, label: "Initializing", progress: 10 },
-    static: { step: 2, label: "Static Analysis", progress: 30 },
-    dynamic: { step: 3, label: "Dynamic Analysis", progress: 50 },
-    scoring: { step: 4, label: "Risk Scoring", progress: 70 },
-    ai: { step: 5, label: "AI Report Generation", progress: 85 },
-    completed: { step: 6, label: "Complete", progress: 100 },
+    running: { step: 1, label: "Analyzing", progress: 10 },
+    complete: { step: 6, label: "Complete", progress: 100 },
     failed: { step: -1, label: "Failed", progress: 0 },
   };
   
