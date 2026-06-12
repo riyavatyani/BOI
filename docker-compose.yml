@@ -1,0 +1,45 @@
+version: '3.9'
+
+services:
+  mongodb:
+    image: mongo:7
+    container_name: cybershield-mongodb
+    restart: always
+    ports:
+      - "27017:27017"
+    volumes:
+      - mongodb_data:/data/db
+
+  backend:
+    build:
+      context: ./cybershield/backend
+      dockerfile: Dockerfile
+    container_name: cybershield-backend
+    restart: always
+    ports:
+      - "5000:5000"
+    depends_on:
+      - mongodb
+    environment:
+      PORT: 5000
+      MONGO_URI: mongodb://mongodb:27017/cybershield
+      UPLOADS_DIR: ./uploads
+      REPORTS_DIR: ./reports
+      MAX_FILE_SIZE_MB: 100
+    volumes:
+      - ./cybershield/backend/uploads:/app/uploads
+      - ./cybershield/backend/reports:/app/reports
+
+  frontend:
+    build:
+      context: ./cybershield/frontend
+      dockerfile: Dockerfile
+    container_name: cybershield-frontend
+    restart: always
+    ports:
+      - "5173:80"
+    depends_on:
+      - backend
+
+volumes:
+  mongodb_data:
